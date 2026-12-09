@@ -1,12 +1,18 @@
 # vpn-cascade
 
-A self-hosted, censorship-resistant VPN that I built and run for my family. In production since 2022, maintained by one person (me).
+A self-hosted, censorship-resistant VPN that I built and run for my family. It has been in production since 2022 and one person (me) maintains it.
 
-The hard part is not the VPN itself but the network it runs in: the users' ISPs use state-level DPI that cuts TLS handshakes to known hosting IPs, blocks protocols one by one, and at times switches mobile internet to whitelist-only mode. This repo documents how the system is built, what failed, and the tooling that keeps it running.
+The hard part is not the VPN itself but the network it runs in. The users' ISPs use state-level DPI that:
+- cuts TLS handshakes to known hosting IPs;
+- blocks protocols one by one;
+- freezes long-lived TCP tunnels;
+- at times switches mobile internet to whitelist-only mode.
+
+This repo documents how the system is built, what failed, and the tooling that keeps it running.
 
 > All addresses, domains, keys, user names and secrets are removed. Servers are named by role only.
 
-## Architecture
+## Architecture (December 2026)
 
 ```
  family phones (Xray-based clients: v2RayTun on Android, Happ on iOS)
@@ -14,59 +20,111 @@ The hard part is not the VPN itself but the network it runs in: the users' ISPs 
    │  VLESS + XHTTP, no TLS, VLESS Encryption (post-quantum ML-KEM), 3 ports
    ▼
  ENTRY node (in the users' country; 1 vCPU / 1 GB, Ubuntu 24.04, 3x-ui + Xray)
-   ├─ domestic sites and services ─────────────────────────────► direct
-   ├─ TCP: blocked + unknown traffic ─► balancer "exit": EXIT via CDN ─(dead)─► RESERVE
-   └─ UDP (voice/video calls) ────────► balancer "calls": EXIT direct ─(dead)─► EXIT via CDN
-                                          ▼
-                              EXIT node (EU; plain Xray + nginx) ──► internet
- RESERVE node (EU, other provider): cold standby behind the CDN
- Backup path for phones if every entry port is dead: phone → CDN → EXIT
+   ├─ domestic sites and services ──────────────────────────► direct
+   └─ blocked + unknown traffic, UDP calls ─► balancers "exit" / "calls":
+          Hysteria2 (QUIC over UDP, real certificate) ──► EXIT    ← primary
+          VLESS + Reality over TCP ─────────────────────► EXIT    ← fallback
+                                                   ▼
+                    EXIT node (EU, large cloud provider; plain Xray + nginx) ──► internet
+
+ Subscriptions and the owner's split profile:
+   client → CDN → nginx on EXIT → localhost relay → tunnel → ENTRY
+   (subscription: TLS with a pinned self-signed certificate; split: the 3 entry paths)
 ```
 
-All paths leave through **one** exit IP on purpose: when TCP signalling and UDP voice left from two different IPs, WhatsApp calls kept dropping.
+Every path leaves through **one** exit IP on purpose. When TCP signalling and UDP voice left from two different IPs, WhatsApp calls kept dropping.
+
+Two servers are enough. The extra exits, reserve nodes and CDN-fronted paths of earlier versions were retired once the network made them useless (see below).
 
 ## What failed and what works
 
-DPI in the users' networks breaks TLS to the entry node's IP: only the first segment of the ClientHello arrives (1440 of ~1719 bytes), so the server logs `REALITY: failed to read client hello`. Tested on two ISPs.
+### 2022–2026: the entry
+
+DPI in the users' networks breaks TLS to the entry node's IP. Only the first segment of the ClientHello arrives (1440 of ~1719 bytes), so the server logs `REALITY: failed to read client hello`. I saw this on two ISPs.
 
 | Tried | Result |
 |---|---|
-| Outline (Shadowsocks) | worked 2022, then blocked |
+| Outline (Shadowsocks) | worked in 2022, then blocked |
 | VLESS + Reality, any SNI / port | handshake cut by DPI |
 | Reality with small uTLS fingerprints | "received real certificate" |
 | Shadowsocks-2022 | blocked |
-| **VLESS + XHTTP without TLS + VLESS Encryption** | **works**: no ClientHello, nothing to cut |
+| **VLESS + XHTTP without TLS + VLESS Encryption** | **works**: there is no ClientHello, so nothing to cut |
 
-Other findings: sing-box clients (Hiddify) don't support XHTTP, so clients must use the Xray core; in Xray 26.10 the `costs` weights of `leastLoad` barely matter, so order is set by `selector` + `fallbackTag`.
+### December 2026: the link from entry to exit
 
-When a hosting provider's route got throttled (handshake passes, data doesn't), I moved the exit to another country within a day and kept the old server as a cold reserve behind a CDN.
+The old entry IP was filtered completely. I rebuilt the entry at a new provider from the weekly backup within a day: same clients, keys and device bindings, so nobody's link changed. Then I measured what a domestic datacenter can still reach abroad:
+
+| Tried (entry → exit) | Result |
+|---|---|
+| any small or medium hoster abroad | IP unreachable, TCP **and** UDP |
+| VLESS + Reality / TLS / XHTTP / WebSocket over TCP | connection freezes after ~16–40 KB |
+| same, fronted by a CDN | freezes the same way: the entry → CDN leg is throttled |
+| AmneziaWG (obfuscated WireGuard) | dies |
+| **Hysteria2 (QUIC/UDP) to a large cloud provider** | **works**: 14/14 checks, 25–50 MB/s |
+
+Takeaways:
+- Abroad, only big clouds are reachable from inside the country.
+- Every TCP tunnel is throttled by volume.
+- QUIC with a real certificate still passes.
+
+A TCP path (Reality) stays as the fallback. The monitor sees it flap at night.
+
+### Other findings
+
+- **sing-box clients** (Hiddify) don't support XHTTP, so clients must use the Xray core.
+- **Xray 26.10:** the `costs` weights of `leastLoad` barely matter, so the order is set by `selector` + `fallbackTag`.
+- **Xray Hysteria2:** Xray has it built in (`protocol: "hysteria"`, `version: 2`), so the exit needs no separate server.
 
 ## Components
 
-**Subscription service** (Python, stdlib only, systemd unit). Fetches the user's normal 3x-ui subscription, forwarding the phone's device headers so the panel's per-device (HWID) limit still applies, and turns its links into a single Xray JSON config: all entry paths in a `leastLoad` balancer with `burstObservatory`, plus a fallback path used only when every entry is dead. A `?split=` profile for users abroad sends only domestic services through the tunnel. The public URL goes CDN → nginx on the exit node → **TLS with a pinned self-signed certificate** → entry node; the port is open only to the exit node's IP. Secret compared with `hmac.compare_digest`.
+**Subscription service** (Python, stdlib only, systemd unit).
+- Fetches the user's normal 3x-ui subscription. It forwards the phone's device headers, so the panel's per-device (HWID) limit still applies.
+- Turns the subscription's links into a single Xray JSON config: all entry paths in a `leastLoad` balancer with `burstObservatory`.
+- A `?split=` profile for a user abroad sends only domestic services through the tunnel, rewritten to go via the CDN, so that user's local ISP never sees the entry IP.
+- The public URL goes CDN → nginx on the exit node → TLS with a pinned self-signed certificate → entry node. Relay ports listen on localhost only.
+- The secret is compared with `hmac.compare_digest`.
 
-**Monitoring** (systemd timer, every 5 min). For each outbound in the live Xray config it starts a temporary Xray with a SOCKS inbound and probes `generate_204` through it. Also checks services, the whole HTTPS subscription chain and free disk. Alerts to Telegram only on state change (broken after 2 failed checks in a row, then recovered). Telegram is blocked in the users' country, so the alert itself is sent through a live tunnel.
+**Monitoring** (systemd timer, every 5 min).
+- For each outbound in the live Xray config (VLESS and Hysteria2), it starts a temporary Xray with a SOCKS inbound and probes `generate_204` through it.
+- Also checks services, the whole HTTPS subscription chain and free disk.
+- Alerts go to Telegram only on a state change:
+  - broken after 2 failed checks in a row (30 minutes for the flapping TCP fallback);
+  - recovered.
+- Telegram is blocked in the users' country, so the alert itself goes through a live tunnel. An alert that could not be sent is retried on the next run and not marked as delivered.
+- A real bug taught me that last rule: the monitor ignored the Hysteria2 path, so a "broken" alert got lost while every TCP path was down, and only the "recovered" one arrived.
 
-**Safe edits of the panel database** (`xui.py`). One command for add/attach/remove/reset: backup through the SQLite backup API (the DB runs in WAL mode, a plain `cp` is incomplete), stop the panel, change everything in one transaction, start, verify Xray is up, roll back otherwise. The rollback once fired on a real bug in the health check itself and restored the server as designed.
+**Safe edits of the panel database** (`xui.py`). One command for add / attach / remove / device reset:
+1. Back up through the SQLite backup API. The DB runs in WAL mode, so a plain `cp` is incomplete.
+2. Stop the panel and change everything in one transaction.
+3. Start the panel and verify Xray is up.
+4. Roll back otherwise.
 
-**Routing as code** (`routing.py`). Routing rules and observatory live in a JSON file in the repo: `pull` / `diff` / `apply`, with backup and automatic rollback.
+The rollback once fired on a real bug in the health check itself and restored the server as designed.
 
-**Backups.** A weekly Windows scheduled task pulls panel DBs, Xray and nginx configs, firewall rules and service units from all servers; last 8 sets kept locally, last 5 DB copies on each server.
+**Routing as code** (`routing.py`). Routing rules and observatory live in a JSON file in the repo, managed with `pull` / `diff` / `apply`, with backup and automatic rollback.
+
+**Backups and restore.**
+- A weekly Windows scheduled task pulls panel DBs, Xray and nginx configs, firewall rules and service units from all servers.
+- The last 8 sets are kept locally, the last 5 DB copies on each server.
+- A restore script rebuilds the entry node on a fresh VPS from one backup set. This is what saved the December 2026 migration.
 
 **Diagnostics** (PowerShell). One script collects the state of every server into a log before any troubleshooting.
 
-**Emergency channel.** For whitelist-only mobile internet: an experimental open-source tunnel (OpenFlux) that carries traffic as an encrypted video stream through a video-call service that stays reachable. Tested: ~0.4 s latency, ~1.2 MB/s, ~50 MB RAM on the exit.
-
 ## Hardening and performance
 
-- SSH by key only. The cloud-init drop-in re-enabled passwords, and in sshd the first match wins, so the hardening file is named `00-…`. Before that: ~7,800 brute-force attempts per day on one server.
-- fail2ban, ufw with per-port rules, journald capped at 200 MB.
-- TCP keepalive on entry inbounds: phones had left ~3,000 hanging connections, some up to 4 days old.
-- TCP BBR on all nodes: cascade throughput went from 32–119 to ~150–170 Mbit/s.
+- **SSH by key only.** The cloud-init drop-in re-enabled passwords, and in sshd the first match wins, so the hardening file is named `00-…`. Before that, one server got ~7,800 brute-force attempts per day.
+- **Firewall and logs:**
+  - fail2ban on every node;
+  - ufw with per-port, per-source rules: the exit accepts QUIC/Reality only from the entry and HTTP(S) only from the CDN's ranges;
+  - X11 forwarding off;
+  - journald capped at 200 MB.
+- **Certificates:** Let's Encrypt with renewal hooks that open port 80 only for the challenge, copy the certificate into Xray with group-only permissions and restart it.
+- **TCP keepalive** on entry inbounds: phones had left ~3,000 hanging connections, some up to 4 days old.
+- **TCP BBR** on all nodes: cascade throughput went from 32–119 to ~150–170 Mbit/s.
 
 ## Stack
 
-Linux (Ubuntu), Xray-core, 3x-ui, nginx, Cloudflare, Let's Encrypt, systemd, ufw, fail2ban, iptables, SQLite, Python, Bash, PowerShell, Docker (for neighbouring services on the same hosts).
+Linux (Ubuntu), Xray-core (VLESS, XHTTP, Reality, Hysteria2), 3x-ui, nginx, Cloudflare, Let's Encrypt, systemd, ufw, fail2ban, SQLite, Python, Bash, PowerShell.
 
 ## Repository
 
