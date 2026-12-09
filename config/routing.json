@@ -1,0 +1,144 @@
+{
+  "routing": {
+    "domainStrategy": "IPIfNonMatch",
+    "rules": [
+      {
+        "inboundTag": [
+          "api"
+        ],
+        "outboundTag": "api",
+        "type": "field"
+      },
+      {
+        "type": "field",
+        "ip": [
+          "geoip:private"
+        ],
+        "outboundTag": "blocked"
+      },
+      {
+        "type": "field",
+        "protocol": [
+          "bittorrent"
+        ],
+        "outboundTag": "blocked"
+      },
+      {
+        "type": "field",
+        "ruleTag": "owner-md-direct",
+        "user": [
+          "owner-split",
+          "user1",
+          "user2",
+          "user3",
+          "user4",
+          "user5"
+        ],
+        "outboundTag": "direct"
+      },
+      {
+        "type": "field",
+        "domain": [
+          "geosite:category-ru",
+          "ext:geosite_RU.dat:ru-available-only-inside",
+          "regexp:\\.ru$",
+          "regexp:\\.su$",
+          "regexp:\\.xn--p1ai$"
+        ],
+        "outboundTag": "direct"
+      },
+      {
+        "type": "field",
+        "ip": [
+          "geoip:ru"
+        ],
+        "outboundTag": "direct"
+      },
+      {
+        "type": "field",
+        "ruleTag": "auto-2026-11-11-udp-calls",
+        "network": "udp",
+        "balancerTag": "calls"
+      },
+      {
+        "type": "field",
+        "ruleTag": "auto-2026-11-11-exit-dom",
+        "domain": [
+          "ext:geosite_RU.dat:ru-blocked",
+          "ext:geosite_RU.dat:youtube",
+          "ext:geosite_RU.dat:meta",
+          "ext:geosite_RU.dat:instagram",
+          "ext:geosite_RU.dat:whatsapp",
+          "ext:geosite_RU.dat:telegram",
+          "ext:geosite_RU.dat:twitter",
+          "ext:geosite_RU.dat:discord",
+          "ext:geosite_RU.dat:category-ai-!cn",
+          "ext:geosite_RU.dat:spotify",
+          "ext:geosite_RU.dat:netflix"
+        ],
+        "balancerTag": "exit"
+      },
+      {
+        "type": "field",
+        "ruleTag": "auto-2026-11-11-exit-ip",
+        "ip": [
+          "ext:geoip_RU.dat:ru-blocked",
+          "ext:geoip_RU.dat:ru-blocked-community",
+          "ext:geoip_RU.dat:telegram"
+        ],
+        "balancerTag": "exit"
+      },
+      {
+        "type": "field",
+        "ruleTag": "auto-2026-11-11-direct",
+        "domain": [
+          "ext:geosite_RU.dat:apple",
+          "ext:geosite_RU.dat:microsoft",
+          "ext:geosite_RU.dat:steam",
+          "ext:geosite_RU.dat:github"
+        ],
+        "outboundTag": "direct"
+      },
+      {
+        "type": "field",
+        "ruleTag": "auto-2026-11-11-default",
+        "network": "tcp,udp",
+        "balancerTag": "exit"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "exit",
+        "selector": [
+          "germany-"
+        ],
+        "strategy": {
+          "type": "leastLoad"
+        },
+        "fallbackTag": "sweden"
+      },
+      {
+        "tag": "calls",
+        "selector": [
+          "germany-"
+        ],
+        "strategy": {
+          "type": "leastLoad"
+        },
+        "fallbackTag": "sweden"
+      }
+    ]
+  },
+  "burstObservatory": {
+    "subjectSelector": [
+      "germany-",
+      "sweden"
+    ],
+    "pingConfig": {
+      "destination": "https://www.gstatic.com/generate_204",
+      "interval": "1m",
+      "timeout": "10s",
+      "sampling": 3
+    }
+  }
+}

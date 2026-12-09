@@ -1,0 +1,8 @@
+# Короткий набор: разбиение, перестановка, фейки, seqovl, hostfake
+--payload=tls_client_hello --lua-desync=multisplit:pos=1,midsld
+--payload=tls_client_hello --lua-desync=multidisorder:pos=1,midsld
+--payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5
+--payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_ts=-1000
+--payload=tls_client_hello --lua-desync=fake:blob=0x00000000:tcp_md5:repeats=1 --lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,dupsid:repeats=1 --lua-desync=multisplit:pos=2
+--payload=tls_client_hello --lua-desync=tcpseg:pos=0,-1:seqovl=1 --lua-desync=drop
+--payload=tls_client_hello --lua-desync=hostfakesplit:tcp_md5:repeats=1

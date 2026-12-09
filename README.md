@@ -108,6 +108,25 @@ The rollback once fired on a real bug in the health check itself and restored th
 - The last 8 sets are kept locally, the last 5 DB copies on each server.
 - A restore script rebuilds the entry node on a fresh VPS from one backup set. This is what saved the December 2026 migration.
 
+**DPI reconnaissance** (`scripts/blockcheck/`, built on [blockcheck2](https://github.com/bol-van/zapret2) from zapret2).
+- zapret2 is installed only as a test tool: no bypass service, no permanent firewall rules. While a check runs, blockcheck2 adds its own nftables table scoped to the target's IPs and removes it afterwards.
+- A short custom strategy set (split, disorder, fake, seqovl, hostfake; fake Initial and IP fragmentation for QUIC) keeps a run of ~20 checks to about 6 minutes instead of hours.
+- A static curl with HTTP/3 is shipped next to it, because the distro curl has no QUIC.
+- Every target and protocol collapses to one class: `OK`, `DPI` (blocked by content, a bypass strategy works), `БЛОК` (TCP connects, nothing passes, no strategy helps: IP whitelist), `ПОРТ-ЗАКРЫТ` (no TCP handshake), `НЕТ-ОТВЕТА`.
+- Runs nightly on the entry node. When a class changes, the text goes to the monitor's outbox and leaves through a live tunnel to Telegram.
+- The production exit and the entry itself are excluded by IP: otherwise the live Hysteria2 traffic would be queued through the test daemon for the duration of a check.
+
+First results (December 2026), from the entry node:
+
+| Target group | Result |
+|---|---|
+| small hosters abroad (incl. our retired nodes) | TCP connects, then silence, no strategy helps |
+| some big-cloud and hoster sites, blocked sites, YouTube (TLS and QUIC) | blocked by content, a `multidisorder` split or a fake QUIC Initial passes |
+| major clouds and CDNs incl. QUIC | open: Hysteria2 still has room |
+| Telegram | no TCP handshake |
+
+From the retired entry node (its IP is marked): only a handful of big clouds are reachable abroad and no strategy helps anywhere. Connections into it from inside the country complete the handshake and then carry no data, which is why phones could not use it.
+
 **Diagnostics** (PowerShell). One script collects the state of every server into a log before any troubleshooting.
 
 ## Hardening and performance
@@ -128,4 +147,24 @@ Linux (Ubuntu), Xray-core (VLESS, XHTTP, Reality, Hysteria2), 3x-ui, nginx, Clou
 
 ## Repository
 
-This public repo contains the documentation only. The working copy with scripts, configs and the change log is private because it holds addresses and keys.
+```
+README.md                    this file
+diagnostics.ps1              collects the state of every server into one log
+config/routing.json          entry routing rules and observatory (routing as code)
+scripts/
+  family_sub.py              subscription service: 3x-ui links -> one Xray JSON with failover
+  vpn_monitor.py             health checks of every path, Telegram alerts, outbox for other tools
+  vpn_monitor_install.sh     systemd service + 5-minute timer for the monitor
+  xui.py                     safe edits of the 3x-ui database (backup, one transaction, check, rollback)
+  routing.py                 pull / diff / apply for config/routing.json
+  backup_pull.sh             weekly pull of DBs, configs, firewall rules and units to the PC
+  restore_entry.sh           rebuilds the entry node on a fresh VPS from one backup set
+  new_exit.sh                provisions an extra exit node and attaches it to the entry
+  blockcheck/
+    bc_watch.sh              nightly blockcheck2 run, one verdict per target, diff, alert
+    bc_install.sh            installs zapret2 (test tool only) and the timer
+    targets-entry.conf       targets: small hosters, big clouds, blocked sites
+    vpnwatch/                short strategy lists for blockcheck2 (10-list.sh is from zapret2, MIT)
+```
+
+The scripts are the working ones with addresses, domains and names replaced by placeholders (`ENTRY_IP`, `EXIT_IP`, `cdn.example.org`, `PANEL_PATH`, …). Comments are in Russian. Keys, links, backups, logs and the change log stay in the private working copy.

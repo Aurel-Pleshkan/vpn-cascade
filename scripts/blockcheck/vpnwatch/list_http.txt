@@ -1,0 +1,5 @@
+# Короткий набор стратегий для ежедневной проверки (из стандартных тестов blockcheck2)
+--payload=http_req --lua-desync=http_hostcase
+--payload=http_req --lua-desync=multisplit:pos=method+2
+--payload=http_req --lua-desync=fake:blob=fake_default_http:tcp_md5
+--payload=http_req --lua-desync=fake:blob=fake_default_http:tcp_ts=-1000
